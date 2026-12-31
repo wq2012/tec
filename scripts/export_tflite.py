@@ -43,17 +43,17 @@ def main():
   parser.add_argument(
       '--num_frames',
       type=int,
-      default=200,
+      default=400,
       help='Number of input spectrogram frames in exported signature.')
   parser.add_argument(
       '--text_length',
       type=int,
-      default=100,
+      default=128,
       help='Number of input text tokens in exported signature.')
   parser.add_argument(
       '--decode_steps',
       type=int,
-      default=200,
+      default=400,
       help='Number of output spectrogram frames to decode.')
   parser.add_argument(
       '--quantize',

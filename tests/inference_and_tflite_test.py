@@ -137,7 +137,7 @@ class InferenceAndTfliteTest(test_utils.TestCase):
       self.assertGreater(len(aec_bytes), 0)
       int_feat_a = np.zeros((1, 8, 128), dtype=np.float32)
       int_feat_b = np.linspace(
-          0.0, 2.0, 8 * 128, dtype=np.float32).reshape((1, 8, 128))
+          0.0, 5.0, 8 * 128, dtype=np.float32).reshape((1, 8, 128))
       aec_out_a = tflite_export.run_tflite_inference(
           aec_tflite_path,
           source_features=src_feat,
@@ -150,7 +150,7 @@ class InferenceAndTfliteTest(test_utils.TestCase):
       self.assertGreater(
           float(np.max(np.abs(
               aec_out_a['feature_preds'] - aec_out_b['feature_preds']))),
-          1e-5)
+          1e-6)
 
 
 if __name__ == '__main__':

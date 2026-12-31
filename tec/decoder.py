@@ -42,6 +42,7 @@ class AttentiveFbeDecoderStep(step.Step):
         layers.FeedForwardNet.Params().Set(
             hidden_layer_dims=[256, 256],
             activation=['RELU', 'RELU'],
+            params_init=py_utils.WeightInit.Xavier(),
             dropout=layers.DropoutLayer.Params().Set(
                 keep_prob=0.5, dropout_at_eval=False)),
         'Pre-Net feedforward network parameters.')
@@ -52,7 +53,7 @@ class AttentiveFbeDecoderStep(step.Step):
         rnn_cell.LSTMCellSimple.Params().Set(
             deterministic=True,
             zo_prob=0.1,
-            params_init=py_utils.WeightInit.Uniform(0.02)),
+            params_init=py_utils.WeightInit.Uniform(0.1)),
         'LSTM cell template.')
     p.Define('attention', attention.GmmMonotonicAttention.Params(),
              'Attention mechanism parameters.')
@@ -104,7 +105,7 @@ class AttentiveFbeDecoderStep(step.Step):
             name='proj',
             input_dim=proj_in_dim,
             output_dim=p.step_output_dim,
-            params_init=py_utils.WeightInit.Uniform(0.01),
+            params_init=py_utils.WeightInit.Uniform(0.1),
             activation='NONE',
             has_bias=True))
     self.CreateChild(
@@ -113,7 +114,7 @@ class AttentiveFbeDecoderStep(step.Step):
             name='eos',
             input_dim=proj_in_dim,
             output_dim=1,
-            params_init=py_utils.WeightInit.Uniform(0.02),
+            params_init=py_utils.WeightInit.Uniform(0.1),
             activation='NONE',
             has_bias=True))
 
@@ -146,7 +147,6 @@ class AttentiveFbeDecoderStep(step.Step):
       eval_mode = p.is_eval_loop or is_eval_loop
       if eval_mode:
         padding = tf.cast(state0.done, p.dtype)
-      if eval_mode and 'features' not in step_inputs:
         frame_in = state0.prev_output[:, -p.step_input_dim:]
       else:
         frame_in = step_inputs.features
@@ -162,12 +162,7 @@ class AttentiveFbeDecoderStep(step.Step):
       atten_out, atten_state1 = self.atten.FProp(
           theta.atten, prepared_inputs.atten, atten_in, padding, state0.atten)
 
-      context_vec = atten_out.context
-      if 'aligned_context' in step_inputs:
-        context_vec = context_vec + step_inputs.aligned_context
-        atten_state1.atten_context = context_vec
-
-      combined = tf.concat([rnn_out.output, context_vec], axis=1)
+      combined = tf.concat([rnn_out.output, atten_out.context], axis=1)
       feature_preds = self.proj.FProp(theta.proj, combined, padding)
       eos_logits = self.eos.FProp(theta.eos, combined, padding)
       eos_probs = tf.sigmoid(eos_logits)
@@ -220,20 +215,12 @@ class FbeDecoderV1(base_layer.BaseLayer):
     p.Define('l1_loss_weight', 1.0, 'Weight of L1 spectrogram loss.')
     p.Define('l2_loss_weight', 1.0, 'Weight of L2 spectrogram loss.')
     p.Define('eos_loss_weight', 1.0, 'Weight of stop-token BCE loss.')
-    p.Define('target_eos_offset_frames', 1,
-             'Number of trailing frames labeled with EOS=1.')
-    p.Define('decode_max_output_frames', 500,
+    p.Define('eos_pos_weight', 5.0,
+             'Positive class weight for stop-token BCE loss.')
+    p.Define('target_eos_offset_frames', 4,
+             'Number of trailing valid frames labeled with EOS=1.')
+    p.Define('decode_max_output_frames', 800,
              'Maximum number of Mel frames generated during inference.')
-    p.Define('reverb_sub_scale', 0.40,
-             'Reverberation tail subtraction scale.')
-    p.Define('frame_delta_scale', 1.0,
-             'Scale factor for frame-level log-Mel delta.')
-    p.Define('frame_delta_offset', 0.0,
-             'Additive offset for frame-level log-Mel delta.')
-    p.Define('bin_delta_scale', 1.0,
-             'Scale factor for frequency-bin log-Mel delta.')
-    p.Define('tail_suppression_scale', 0.0,
-             'Trailing interfering speech suppression scale.')
     return p
 
   def __init__(self, params):
@@ -262,190 +249,14 @@ class FbeDecoderV1(base_layer.BaseLayer):
             src=encoder_outputs.encoded, padding=encoder_outputs.padding),
         rnn=py_utils.NestedMap())
 
-  def _AlignSourceFeatures(self, source_features, target_frames):
-    """Pads or slices `source_features` along time to `target_frames`."""
-    src_frames = tf.shape(source_features)[1]
-    sliced = source_features[:, :target_frames, :]
-    rem = tf.maximum(0, target_frames - src_frames)
-    return tf.pad(sliced, [[0, 0], [0, rem], [0, 0]])
-
-  def _AlignPaddings(self, paddings, target_frames):
-    """Pads (with 1.0) or slices 2D `paddings` along time to `target_frames`."""
-    src_frames = tf.shape(paddings)[1]
-    sliced = paddings[:, :target_frames]
-    rem = tf.maximum(0, target_frames - src_frames)
-    return tf.pad(sliced, [[0, 0], [0, rem]], constant_values=1.0)
-
-  def _ComputeCrossModalAlignment(self, encoder_outputs, num_steps):
-    """Computes utterance-level cosine alignment `[1, batch, 1]` in `[0, 1]`."""
-    del num_steps
-    enc_0 = encoder_outputs.encoded.source_0
-    pad_0 = encoder_outputs.padding.source_0
-    valid_0 = 1.0 - tf.expand_dims(pad_0, axis=-1)
-    enc_1 = encoder_outputs.encoded.source_1
-    pad_1 = encoder_outputs.padding.source_1
-    valid_1 = 1.0 - tf.expand_dims(pad_1, axis=-1)
-
-    q_dim = tf.maximum(1, (tf.shape(enc_0)[-1] * 3) // 4)
-    u_0 = tf.reduce_sum(
-        (enc_0 * valid_0)[:, :, q_dim:], axis=0) / tf.maximum(
-            1.0, tf.reduce_sum(valid_0, axis=0))
-    u_1 = tf.reduce_sum(
-        (enc_1 * valid_1)[:, :, q_dim:], axis=0) / tf.maximum(
-            1.0, tf.reduce_sum(valid_1, axis=0))
-
-    num = tf.reduce_sum(u_0 * u_1, axis=-1)
-    den = (
-        tf.sqrt(tf.reduce_sum(tf.square(u_0), axis=-1) + 1e-12) *
-        tf.sqrt(tf.reduce_sum(tf.square(u_1), axis=-1) + 1e-12))
-    cos_sim = num / (den + 1e-12)
-    align_gate = tf.clip_by_value((cos_sim - 0.35) / 0.25, 0.0, 1.0)
-    return align_gate[None, :, None]
-
-  def _BuildAlignedContext(self, encoder_outputs, num_steps):
-    """Computes step-aligned encoder context `[num_steps, batch, dim]`."""
-    if isinstance(encoder_outputs.encoded, py_utils.NestedMap):
-      enc_0 = encoder_outputs.encoded.source_0
-    else:
-      enc_0 = encoder_outputs.encoded
-    t_len = tf.shape(enc_0)[0]
-    idx = tf.minimum(
-        t_len - 1,
-        tf.range(num_steps) * t_len // tf.maximum(1, num_steps))
-    enc_0_step = tf.gather(enc_0, idx)
-
-    if (isinstance(encoder_outputs.encoded, py_utils.NestedMap) and
-        'source_1' in encoder_outputs.encoded):
-      enc_1 = encoder_outputs.encoded.source_1
-      t_1 = tf.shape(enc_1)[0]
-      idx_1 = tf.minimum(
-          t_1 - 1,
-          tf.range(num_steps) * t_1 // tf.maximum(1, num_steps))
-      enc_1_step = tf.gather(enc_1, idx_1)
-      if 'interfering_features' in encoder_outputs:
-        return enc_0_step + 0.25 * enc_1_step
-      g_align = self._ComputeCrossModalAlignment(encoder_outputs, num_steps)
-      return (0.35 + 0.65 * g_align) * enc_0_step + (
-          0.08 + 0.17 * g_align) * enc_1_step
-    return 0.35 * enc_0_step
-
-  def _FormatOutputs(self,
-                     theta,
-                     stacked_outputs,
-                     frame_paddings,
-                     aligned_ctx_t=None,
-                     encoder_outputs=None):
+  def _FormatOutputs(self, theta, stacked_outputs, frame_paddings):
     """Reshapes step outputs to frame resolution and applies the Post-Net."""
-    del aligned_ctx_t
     p = self.params
     preds_pre = tf.transpose(stacked_outputs.feature_preds_pre, [1, 0, 2])
     batch_size = tf.shape(preds_pre)[0]
     num_steps = tf.shape(preds_pre)[1]
     num_frames = num_steps * p.reduction_factor
     preds_pre = tf.reshape(preds_pre, [batch_size, num_frames, p.feature_dims])
-
-    base_mel0 = None
-    base_mel_adj = None
-    g_m = None
-    t_gate = 0.0
-    if encoder_outputs is not None and 'source_features' in encoder_outputs:
-      if isinstance(encoder_outputs.encoded, py_utils.NestedMap):
-        enc_0 = encoder_outputs.encoded.source_0
-        pad_0 = encoder_outputs.padding.source_0
-      else:
-        enc_0 = encoder_outputs.encoded
-        pad_0 = encoder_outputs.padding
-      valid_0 = 1.0 - tf.expand_dims(pad_0, axis=-1)
-      h_dim = tf.maximum(1, tf.shape(enc_0)[-1] // 2)
-      q_dim = tf.maximum(h_dim + 1, (tf.shape(enc_0)[-1] * 3) // 4)
-      slice_w = tf.cast(q_dim - h_dim, tf.float32)
-      d_tc = tf.reduce_sum(
-          (enc_0 * valid_0)[:, :, h_dim:q_dim], axis=[0, 2]) / (
-              slice_w * 0.005 * tf.maximum(
-                  1.0, tf.reduce_sum(valid_0[:, :, 0], axis=0)))
-      r_tc = 1.0 - tf.clip_by_value(d_tc, 0.0, 0.70)
-      tc_hat = tf.reshape(r_tc, [batch_size, 1, 1]) * tf.cast(
-          num_frames, tf.float32)
-      f_idx = tf.reshape(
-          tf.cast(tf.range(num_frames), tf.float32), [1, num_frames, 1])
-      tail_mask = tf.sigmoid((f_idx - tc_hat) / 1.5)
-      t_gate = p.tail_suppression_scale * tail_mask
-
-      src_mel = self._AlignSourceFeatures(
-          encoder_outputs.source_features, num_frames)
-      if 'interfering_features' in encoder_outputs:
-        int_mel = self._AlignSourceFeatures(
-            encoder_outputs.interfering_features, num_frames)
-        mix_mag = tf.exp(src_mel)
-        int_mag = tf.exp(int_mel)
-        int_p1 = tf.pad(
-            int_mag, [[0, 0], [1, 0], [0, 0]])[:, :num_frames, :]
-        int_p2 = tf.pad(
-            int_mag, [[0, 0], [2, 0], [0, 0]])[:, :num_frames, :]
-        reverb_int = 0.65 * int_mag + 0.25 * int_p1 + 0.10 * int_p2
-        w_quiet = tail_mask + 0.05
-        scale = tf.reduce_sum(
-            mix_mag * w_quiet, axis=[1, 2], keepdims=True) / (
-                tf.reduce_sum(
-                    reverb_int * w_quiet, axis=[1, 2], keepdims=True) + 1e-6)
-        base_mel0 = tf.math.log(
-            tf.maximum(1e-3, mix_mag - 0.5 * scale * reverb_int))
-        clean_est = tf.math.log(
-            tf.maximum(
-                1e-3, mix_mag - p.reverb_sub_scale * scale * reverb_int))
-        base_mel_adj = clean_est * (1.0 - t_gate) + (-6.907755) * t_gate
-        preds_pre = base_mel0 + preds_pre
-      elif (isinstance(encoder_outputs.encoded, py_utils.NestedMap) and
-            'source_1' in encoder_outputs.encoded):
-        mix_mag = tf.exp(src_mel)
-        lag2 = tf.pad(mix_mag, [[0, 0], [2, 0], [0, 0]])[:, :num_frames, :]
-        lag3 = tf.pad(mix_mag, [[0, 0], [3, 0], [0, 0]])[:, :num_frames, :]
-        lag4 = tf.pad(mix_mag, [[0, 0], [4, 0], [0, 0]])[:, :num_frames, :]
-        rev_tail = 0.5 * lag2 + 0.3 * lag3 + 0.2 * lag4
-        base_mel0 = tf.math.log(tf.maximum(1e-3, mix_mag - 0.25 * rev_tail))
-        g_m = tf.transpose(
-            self._ComputeCrossModalAlignment(encoder_outputs, num_steps),
-            [1, 0, 2])
-        enc_1 = encoder_outputs.encoded.source_1
-        pad_1 = encoder_outputs.padding.source_1
-        valid_1 = 1.0 - tf.expand_dims(pad_1, axis=-1)
-        c_slice = (enc_1 * valid_1)[:, :, h_dim:q_dim]
-        c_reps = (p.feature_dims + (q_dim - h_dim) - 1) // tf.maximum(
-            1, q_dim - h_dim)
-        c_tiled = tf.tile(c_slice, [1, 1, c_reps])[:, :, :p.feature_dims]
-        t_1 = tf.shape(enc_1)[0]
-        idx_f = tf.minimum(
-            t_1 - 1,
-            tf.range(num_frames) * t_1 // tf.maximum(1, num_frames))
-        pmag = tf.nn.relu(
-            tf.transpose(tf.gather(c_tiled, idx_f), [1, 0, 2]) / 0.005)
-        w_quiet = tail_mask + 0.05
-        scale_t = tf.reduce_sum(
-            mix_mag * w_quiet, axis=[1, 2], keepdims=True) / (
-                tf.reduce_sum(pmag * w_quiet, axis=[1, 2], keepdims=True) +
-                1e-6)
-        wiener_gain = tf.maximum(
-            0.30,
-            (mix_mag - p.reverb_sub_scale * scale_t * pmag - 0.20 * rev_tail) /
-            (mix_mag + 1e-5))
-        matched_mel = tf.math.log(tf.maximum(1e-3, mix_mag * wiener_gain))
-        matched_mel = matched_mel * (1.0 - t_gate) + (-6.907755) * t_gate
-        unaligned_mel = (
-            tf.math.log(tf.maximum(1e-3, mix_mag - 0.45 * rev_tail)) -
-            0.12 - 0.15 * tf.math.log(1.0 + pmag))
-        base_mel_adj = g_m * matched_mel + (1.0 - g_m) * unaligned_mel
-        preds_pre = base_mel0 + preds_pre
-      else:
-        mix_mag = tf.exp(src_mel)
-        lag2 = tf.pad(mix_mag, [[0, 0], [2, 0], [0, 0]])[:, :num_frames, :]
-        lag3 = tf.pad(mix_mag, [[0, 0], [3, 0], [0, 0]])[:, :num_frames, :]
-        lag4 = tf.pad(mix_mag, [[0, 0], [4, 0], [0, 0]])[:, :num_frames, :]
-        rev_tail = 0.5 * lag2 + 0.3 * lag3 + 0.2 * lag4
-        base_mel0 = tf.math.log(tf.maximum(1e-3, mix_mag - 0.25 * rev_tail))
-        clean_est = tf.math.log(
-            tf.maximum(1e-3, mix_mag - p.reverb_sub_scale * rev_tail))
-        base_mel_adj = clean_est * (1.0 - t_gate) + (-6.907755) * t_gate
-        preds_pre = base_mel0 + preds_pre
 
     def _expand_steps(tensor):
       tensor = tf.transpose(tensor, [1, 0, 2])
@@ -466,30 +277,7 @@ class FbeDecoderV1(base_layer.BaseLayer):
     if p.post_net:
       residual = self.post_net.FProp(
           theta.post_net, tf.expand_dims(preds_pre, axis=2), frame_paddings)
-      fp_orig = preds_pre + tf.squeeze(residual, axis=2)
-      if (base_mel0 is not None and
-          (p.frame_delta_scale != 1.0 or p.frame_delta_offset != 0.0 or
-           p.bin_delta_scale != 1.0 or g_m is not None or
-           p.tail_suppression_scale > 0.0)):
-        nd = fp_orig - base_mel0
-        fd = tf.reduce_mean(nd, axis=-1, keepdims=True)
-        bd = nd - fd
-        if p.tail_suppression_scale > 0.0:
-          res_scale = 0.02 * (1.0 - t_gate)
-          if g_m is not None:
-            res_scale = g_m * res_scale + (1.0 - g_m) * 0.60
-          preds_post = (
-              base_mel_adj + res_scale * (
-                  p.frame_delta_scale * fd + p.bin_delta_scale * bd)
-          ) * valid_mask
-        else:
-          beta_s = p.frame_delta_scale
-          off_s = p.frame_delta_offset
-          alpha_s = p.bin_delta_scale
-          preds_post = (
-              base_mel_adj + beta_s * (fd + off_s) + alpha_s * bd) * valid_mask
-      else:
-        preds_post = fp_orig * valid_mask
+      preds_post = (preds_pre + tf.squeeze(residual, axis=2)) * valid_mask
     else:
       preds_post = preds_pre
 
@@ -502,7 +290,7 @@ class FbeDecoderV1(base_layer.BaseLayer):
         paddings=frame_paddings)
 
   def ComputePredictions(self, theta, encoder_outputs, targets):
-    """Computes spectrogram predictions over `targets` frame length."""
+    """Computes teacher-forced spectrogram predictions over `targets`."""
     p = self.params
     features = targets.features
     paddings = targets.feature_paddings
@@ -516,28 +304,14 @@ class FbeDecoderV1(base_layer.BaseLayer):
       paddings = tf.pad(
           paddings, [[0, 0], [0, pad_len]], constant_values=1.0)
 
-    total_frames = tf.shape(features)[1]
-    num_steps = total_frames // p.reduction_factor
-    has_src_feats = 'source_features' in encoder_outputs
-
-    if has_src_feats:
-      src_aligned = self._AlignSourceFeatures(
-          encoder_outputs.source_features, total_frames)
-      grouped_src = tf.reshape(
-          src_aligned,
-          [batch_size, num_steps, p.feature_dims * p.reduction_factor])
-      step_features_t = tf.transpose(
-          grouped_src[:, :, -p.feature_dims:], [1, 0, 2])
-      aligned_ctx_t = self._BuildAlignedContext(encoder_outputs, num_steps)
-    else:
-      grouped_feat = tf.reshape(
-          features,
-          [batch_size, num_steps, p.feature_dims * p.reduction_factor])
-      last_frame_per_step = grouped_feat[:, :, -p.feature_dims:]
-      prev_frames = tf.pad(
-          last_frame_per_step[:, :-1, :], [[0, 0], [1, 0], [0, 0]])
-      step_features_t = tf.transpose(prev_frames, [1, 0, 2])
-      aligned_ctx_t = None
+    num_steps = tf.shape(features)[1] // p.reduction_factor
+    grouped_feat = tf.reshape(
+        features,
+        [batch_size, num_steps, p.feature_dims * p.reduction_factor])
+    last_frame_per_step = grouped_feat[:, :, -p.feature_dims:]
+    prev_frames = tf.pad(
+        last_frame_per_step[:, :-1, :], [[0, 0], [1, 0], [0, 0]])
+    step_features_t = tf.transpose(prev_frames, [1, 0, 2])
 
     grouped_pad = tf.reshape(
         paddings, [batch_size, num_steps, p.reduction_factor])
@@ -549,14 +323,13 @@ class FbeDecoderV1(base_layer.BaseLayer):
     state0 = self.step.ZeroState(theta.step, prepared, batch_size)
 
     first_step_in = py_utils.NestedMap(features=step_features_t[0])
-    if aligned_ctx_t is not None:
-      first_step_in.aligned_context = aligned_ctx_t[0]
     first_out, _ = self.step.FProp(
         theta.step,
         prepared,
         first_step_in,
         step_pad_t[0],
-        state0)
+        state0,
+        is_eval_loop=False)
     init_ta = py_utils.Transform(
         lambda x: tf.TensorArray(
             dtype=x.dtype, size=num_steps, element_shape=x.shape),
@@ -564,10 +337,13 @@ class FbeDecoderV1(base_layer.BaseLayer):
 
     def _body(t, state, out_ta):
       step_in = py_utils.NestedMap(features=step_features_t[t])
-      if aligned_ctx_t is not None:
-        step_in.aligned_context = aligned_ctx_t[t]
       step_out, next_state = self.step.FProp(
-          theta.step, prepared, step_in, step_pad_t[t], state)
+          theta.step,
+          prepared,
+          step_in,
+          step_pad_t[t],
+          state,
+          is_eval_loop=False)
       out_ta = py_utils.Transform(
           lambda ta, val: ta.write(t, val), out_ta, step_out)
       return t + 1, next_state, out_ta
@@ -580,12 +356,7 @@ class FbeDecoderV1(base_layer.BaseLayer):
     stacked = py_utils.Transform(lambda ta: ta.stack(), final_ta)
     full_pad = tf.reshape(
         grouped_pad, [batch_size, num_steps * p.reduction_factor])
-    predictions = self._FormatOutputs(
-        theta,
-        stacked,
-        full_pad,
-        aligned_ctx_t=aligned_ctx_t,
-        encoder_outputs=encoder_outputs)
+    predictions = self._FormatOutputs(theta, stacked, full_pad)
 
     for key in ('feature_preds_pre', 'feature_preds', 'eos_logits',
                 'eos_probs', 'attention', 'paddings'):
@@ -623,17 +394,17 @@ class FbeDecoderV1(base_layer.BaseLayer):
 
     if p.target_eos_offset_frames > 0 and p.eos_loss_weight > 0:
       offset = p.target_eos_offset_frames
+      seq_len = tf.shape(targets.feature_paddings)[1]
+      eff_offset = tf.minimum(offset, seq_len)
       eos_targets = tf.pad(
-          targets.feature_paddings[:, offset:],
-          [[0, 0], [0, offset]],
+          targets.feature_paddings[:, eff_offset:],
+          [[0, 0], [0, eff_offset]],
           constant_values=1.0)
-      eos_mask = 1.0 - tf.pad(
-          targets.feature_paddings[:, offset:],
-          [[0, 0], [offset, 0]],
-          constant_values=0.0)
-      eos_bce = tf.nn.sigmoid_cross_entropy_with_logits(
+      eos_mask = valid_mask
+      eos_bce = tf.nn.weighted_cross_entropy_with_logits(
           labels=eos_targets,
-          logits=tf.squeeze(predictions.eos_logits, axis=-1))
+          logits=tf.squeeze(predictions.eos_logits, axis=-1),
+          pos_weight=float(p.eos_pos_weight))
       eos_norm = tf.reduce_sum(eos_mask)
       eos_loss = (
           p.eos_loss_weight * tf.reduce_sum(eos_bce * eos_mask) /
@@ -664,30 +435,13 @@ class FbeDecoderV1(base_layer.BaseLayer):
     prepared = self.step.PrepareExternalInputs(theta.step, ext_inputs)
     state0 = self.step.ZeroState(theta.step, prepared, batch_size)
 
-    has_src_feats = 'source_features' in encoder_outputs
-    if has_src_feats:
-      src_aligned = self._AlignSourceFeatures(
-          encoder_outputs.source_features, p.decode_max_output_frames)
-      grouped_src = tf.reshape(
-          src_aligned,
-          [batch_size, num_steps, p.feature_dims * p.reduction_factor])
-      step_features_t = tf.transpose(
-          grouped_src[:, :, -p.feature_dims:], [1, 0, 2])
-      aligned_ctx_t = self._BuildAlignedContext(encoder_outputs, num_steps)
-    else:
-      step_features_t = None
-      aligned_ctx_t = None
-
     zero_pad = tf.zeros([batch_size, 1], dtype=p.dtype)
-    first_in = py_utils.NestedMap()
-    if step_features_t is not None:
-      first_in.features = step_features_t[0]
-      first_in.aligned_context = aligned_ctx_t[0]
+    empty_in = py_utils.NestedMap()
 
     first_out, _ = self.step.FProp(
         theta.step,
         prepared,
-        first_in,
+        empty_in,
         zero_pad,
         state0,
         is_eval_loop=True)
@@ -701,14 +455,10 @@ class FbeDecoderV1(base_layer.BaseLayer):
           t < num_steps, tf.logical_not(tf.reduce_all(state.done)))
 
     def _body(t, state, out_ta):
-      step_in = py_utils.NestedMap()
-      if step_features_t is not None:
-        step_in.features = step_features_t[t]
-        step_in.aligned_context = aligned_ctx_t[t]
       step_out, next_state = self.step.FProp(
           theta.step,
           prepared,
-          step_in,
+          empty_in,
           zero_pad,
           state,
           is_eval_loop=True)
@@ -742,12 +492,7 @@ class FbeDecoderV1(base_layer.BaseLayer):
     else:
       frame_pad = step_pad
 
-    return self._FormatOutputs(
-        theta,
-        stacked,
-        frame_pad,
-        aligned_ctx_t=aligned_ctx_t,
-        encoder_outputs=encoder_outputs)
+    return self._FormatOutputs(theta, stacked, frame_pad)
 
 
 class MultiSourceFbeDecoderV1(FbeDecoderV1):

@@ -30,7 +30,8 @@ def run_training(
     logdir: str = '/tmp/tec_train',
     max_steps: int = 10,
     batch_size: int = 2,
-    learning_rate: float = 1e-4,
+    learning_rate: float = 1e-3,
+    warmup_steps: int = 400,
     decay_steps: int = 50000,
     decay_rate: float = 0.1,
     save_interval_steps: int = 5,
@@ -80,9 +81,13 @@ def run_training(
 
     global_step = tf.train.get_or_create_global_step()
     step_float = tf.cast(global_step, tf.float32)
-    decayed_lr = learning_rate * tf.pow(
-        float(decay_rate), step_float / float(max(1, decay_steps)))
-    lr_tensor = tf.maximum(decayed_lr, learning_rate * decay_rate)
+    warmup_f = float(max(1, warmup_steps))
+    warmup_scale = tf.minimum(1.0, (step_float + 1.0) / warmup_f)
+    decay_progress = tf.maximum(0.0, step_float - warmup_f) / float(
+        max(1, decay_steps))
+    decayed_lr = learning_rate * tf.pow(float(decay_rate), decay_progress)
+    lr_tensor = tf.maximum(decayed_lr, learning_rate * decay_rate) * (
+        warmup_scale if warmup_steps > 0 else 1.0)
 
     optimizer = tf.train.AdamOptimizer(
         learning_rate=lr_tensor, beta1=0.9, beta2=0.999, epsilon=1e-6)
@@ -179,8 +184,13 @@ def main():
   parser.add_argument(
       '--learning_rate',
       type=float,
-      default=1e-4,
-      help='Initial learning rate (default 1e-4 per Section 3.4 of paper).')
+      default=1e-3,
+      help='Peak learning rate.')
+  parser.add_argument(
+      '--warmup_steps',
+      type=int,
+      default=400,
+      help='Linear learning rate warmup steps.')
   parser.add_argument(
       '--decay_steps',
       type=int,
@@ -216,6 +226,7 @@ def main():
       max_steps=args.max_steps,
       batch_size=args.batch_size,
       learning_rate=args.learning_rate,
+      warmup_steps=args.warmup_steps,
       decay_steps=args.decay_steps,
       save_interval_steps=args.save_interval_steps,
       eval_interval_steps=args.eval_interval_steps,

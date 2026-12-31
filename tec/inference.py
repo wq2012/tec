@@ -11,7 +11,7 @@ from tec import tokenizer as tec_tokenizer
 
 
 class TecInferenceRunner:
-  """Runs inference with a TEC, AEC-Seq2seq, or Vanilla-Seq2seq model."""
+  """Runs autoregressive inference with TEC, AEC-Seq2seq, or Vanilla-Seq2seq."""
 
   def __init__(
       self,
@@ -46,47 +46,19 @@ class TecInferenceRunner:
           self._int_wav_ph, self._int_pad_ph)
 
       batch_size = tf.shape(self._mixed_wav_ph)[0]
-      if decode_max_output_frames is None:
-        input_batch = py_utils.NestedMap(
-            utt_id=tf.fill([batch_size, 1], 'infer_utt'),
-            src=py_utils.NestedMap(
-                ids=self._ids_ph,
-                paddings=self._id_pad_ph,
-                source_features=mixed_spec.spectrograms,
-                source_feature_paddings=mixed_spec.paddings,
-                source_waveforms=self._mixed_wav_ph,
-                source_waveform_paddings=self._mixed_pad_ph,
-                interfering_features=int_spec.spectrograms,
-                interfering_feature_paddings=int_spec.paddings),
-            tgt=py_utils.NestedMap(
-                features=mixed_spec.spectrograms,
-                feature_paddings=mixed_spec.paddings))
-        preds = self._task.ComputePredictions(self._task.theta, input_batch)
-        pred_wav, pred_pad = wp.SpectrogramsToWaveforms(
-            preds.feature_preds,
-            mixed_spec.paddings,
-            reference_waveforms=self._mixed_wav_ph)
-        pred_len = tf.cast(tf.reduce_sum(1.0 - pred_pad, axis=1), tf.int32)
-        self._decode_out = py_utils.NestedMap(
-            feature_preds=preds.feature_preds,
-            feature_paddings=mixed_spec.paddings,
-            predicted_waveforms=pred_wav,
-            predicted_waveform_lengths=pred_len,
-            eos_probs=preds.eos_probs)
-      else:
-        input_batch = py_utils.NestedMap(
-            utt_id=tf.fill([batch_size, 1], 'infer_utt'),
-            src=py_utils.NestedMap(
-                ids=self._ids_ph,
-                paddings=self._id_pad_ph,
-                source_features=mixed_spec.spectrograms,
-                source_feature_paddings=mixed_spec.paddings,
-                source_waveforms=self._mixed_wav_ph,
-                source_waveform_paddings=self._mixed_pad_ph,
-                interfering_features=int_spec.spectrograms,
-                interfering_feature_paddings=int_spec.paddings),
-            tgt=py_utils.NestedMap())
-        self._decode_out = self._task.Decode(input_batch)
+      input_batch = py_utils.NestedMap(
+          utt_id=tf.fill([batch_size, 1], 'infer_utt'),
+          src=py_utils.NestedMap(
+              ids=self._ids_ph,
+              paddings=self._id_pad_ph,
+              source_features=mixed_spec.spectrograms,
+              source_feature_paddings=mixed_spec.paddings,
+              source_waveforms=self._mixed_wav_ph,
+              source_waveform_paddings=self._mixed_pad_ph,
+              interfering_features=int_spec.spectrograms,
+              interfering_feature_paddings=int_spec.paddings),
+          tgt=py_utils.NestedMap())
+      self._decode_out = self._task.Decode(input_batch)
       self._saver = tf.train.Saver()
       self._init_op = tf.global_variables_initializer()
 
@@ -195,9 +167,14 @@ def run_inference(
     pred_len = int(outputs['predicted_waveform_lengths'][0])
     if pred_len > 0:
       pred_wav = pred_wav[:pred_len]
+    valid_frames = int(np.sum(1.0 - outputs['feature_paddings'][0]))
+    pred_mel = outputs['feature_preds'][0]
+    if valid_frames > 0:
+      pred_mel = pred_mel[:valid_frames]
     return {
-        'predicted_mel': outputs['feature_preds'][0],
+        'predicted_mel': pred_mel,
         'feature_preds': outputs['feature_preds'],
+        'feature_paddings': outputs['feature_paddings'],
         'predicted_waveform': pred_wav,
         'predicted_waveforms': outputs['predicted_waveforms'],
         'eos_probs': outputs['eos_probs'][0],

@@ -22,10 +22,14 @@ class DataPrepAndEvaluationTest(unittest.TestCase):
         data_prep.UtteranceRecord('i1', np.zeros(200, dtype=np.float32), 'x'),
         data_prep.UtteranceRecord('i2', np.zeros(300, dtype=np.float32), 'y'),
     ]
-    pairs = data_prep.pair_utterances(clean, interfering, seed=42)
+    pairs = data_prep.pair_utterances(
+        clean, interfering, seed=42, require_longer_interfering=True)
     self.assertEqual(1, len(pairs))
     self.assertEqual('c1', pairs[0][0].utt_id)
     self.assertGreater(len(pairs[0][1].waveform), len(pairs[0][0].waveform))
+
+    unconstrained = data_prep.pair_utterances(clean, interfering, seed=42)
+    self.assertEqual(2, len(unconstrained))
 
   def testReverberationAndSnrMixing(self):
     rir = data_prep.generate_synthetic_rir(
@@ -151,6 +155,30 @@ class DataPrepAndEvaluationTest(unittest.TestCase):
     feat = ex.features.feature
     self.assertEqual(1000, feat['clean_num_samples'].int64_list.value[0])
     self.assertEqual(600, feat['interfering_num_samples'].int64_list.value[0])
+
+  def testBuildVctkManifestsSupportsOfficialLayout(self):
+    with tempfile.TemporaryDirectory() as tmpdir:
+      spk_audio = os.path.join(tmpdir, 'wav48_silence_trimmed', 'p225')
+      spk_txt = os.path.join(tmpdir, 'txt', 'p225')
+      os.makedirs(spk_audio, exist_ok=True)
+      os.makedirs(spk_txt, exist_ok=True)
+      for idx in range(5):
+        uid = f'p225_{idx:03d}'
+        with open(
+            os.path.join(spk_audio, f'{uid}_mic1.flac'), 'wb') as fa:
+          fa.write(b'')
+        with open(
+            os.path.join(spk_txt, f'{uid}.txt'), 'w', encoding='utf-8') as ft:
+          ft.write(f'utterance number {idx}\n')
+      tr_csv = os.path.join(tmpdir, 'vctk_train.csv')
+      dev_csv = os.path.join(tmpdir, 'vctk_dev.csv')
+      te_csv = os.path.join(tmpdir, 'vctk_test.csv')
+      n_tr, n_te = data_prep.build_vctk_manifests(
+          tmpdir, tr_csv, te_csv, train_ratio=0.8, seed=42,
+          dev_csv_path=dev_csv, dev_ratio=0.25)
+      self.assertEqual(3, n_tr)
+      self.assertEqual(1, n_te)
+      self.assertTrue(os.path.isfile(dev_csv))
 
 
 if __name__ == '__main__':

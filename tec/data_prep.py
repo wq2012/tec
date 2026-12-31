@@ -59,21 +59,32 @@ def read_wav_file(
     wav_path: str,
     target_sample_rate: Optional[int] = None,
 ) -> Tuple[np.ndarray, int]:
-  """Reads a PCM or IEEE-float WAV file into a float32 array in [-1, 1]."""
-  sample_rate, data = wavfile.read(wav_path)
-  if data.ndim > 1:
-    data = data[:, 0]
-
-  if data.dtype == np.int16:
-    samples = data.astype(np.float32) / 32768.0
-  elif data.dtype == np.int32:
-    samples = data.astype(np.float32) / 2147483648.0
-  elif data.dtype == np.uint8:
-    samples = (data.astype(np.float32) - 128.0) / 128.0
-  elif np.issubdtype(data.dtype, np.floating):
-    samples = data.astype(np.float32)
+  """Reads a WAV (or FLAC via soundfile) audio file into float32 in [-1, 1]."""
+  if wav_path.lower().endswith('.flac'):
+    try:
+      import soundfile as sf  # pylint: disable=g-import-not-at-top
+    except ImportError as exc:
+      raise ImportError(
+          'Reading .flac files requires the `soundfile` package.') from exc
+    data, sample_rate = sf.read(wav_path, dtype='float32')
+    if data.ndim > 1:
+      data = data[:, 0]
+    samples = np.asarray(data, dtype=np.float32)
   else:
-    raise ValueError(f'Unsupported WAV dtype: {data.dtype}')
+    sample_rate, data = wavfile.read(wav_path)
+    if data.ndim > 1:
+      data = data[:, 0]
+
+    if data.dtype == np.int16:
+      samples = data.astype(np.float32) / 32768.0
+    elif data.dtype == np.int32:
+      samples = data.astype(np.float32) / 2147483648.0
+    elif data.dtype == np.uint8:
+      samples = (data.astype(np.float32) - 128.0) / 128.0
+    elif np.issubdtype(data.dtype, np.floating):
+      samples = data.astype(np.float32)
+    else:
+      raise ValueError(f'Unsupported WAV dtype: {data.dtype}')
 
   if target_sample_rate is not None and sample_rate != target_sample_rate:
     samples = resample_waveform(samples, int(sample_rate), target_sample_rate)
@@ -101,7 +112,7 @@ def pair_utterances(
     clean_utterances: Sequence[UtteranceRecord],
     interfering_utterances: Sequence[UtteranceRecord],
     seed: int = 0,
-    require_longer_interfering: bool = True,
+    require_longer_interfering: bool = False,
 ) -> List[Tuple[UtteranceRecord, UtteranceRecord]]:
   """Pairs each clean utterance with an interfering utterance."""
   if not interfering_utterances:
@@ -136,26 +147,120 @@ def generate_synthetic_rir(
     sample_rate: int = 24000,
     rt60: float = 0.25,
     duration_sec: float = 0.25,
-    direct_delay_ms: float = 5.0,
+    direct_delay_ms: Optional[float] = None,
     tail_scale: float = 0.025,
     seed: Optional[int] = None,
+    randomize_room: bool = True,
 ) -> np.ndarray:
-  """Generates an exponentially decaying room impulse response (RIR)."""
+  """Generates a 3D shoebox image-source room impulse response (RIR).
+
+  Uses the Allen-Berkley image-source method (matching the room-simulation
+  methodology of Kim et al., 2017 cited in Section 3.2 of the paper) with
+  randomized room dimensions, speaker-microphone geometry, Sabine wall
+  absorption, and low-pass reflection damping, avoiding artificial broadband
+  white-noise tails.
+
+  Args:
+    sample_rate: Audio sample rate in Hz.
+    rt60: Nominal reverberation time in seconds. When `rt60 <= 0`, returns an
+      anechoic direct-path impulse. When `randomize_room=True` and `rt60 > 0`,
+      samples `RT60` uniformly in `[0.15, 0.50]` s across simulated rooms.
+    duration_sec: Impulse response length in seconds.
+    direct_delay_ms: Optional explicit direct-path delay in ms (when None,
+      derived physically from the simulated speaker-to-microphone distance).
+    tail_scale: Retained for API backward compatibility (unused by the
+      image-source model).
+    seed: Optional RNG seed for deterministic room sampling.
+    randomize_room: Whether to randomize room dimensions, positions, RT60,
+      and wall low-pass absorption per call.
+
+  Returns:
+    Unit-L2-normalized float32 RIR array of length `round(duration_sec * sr)`.
+  """
+  del tail_scale
   rng = np.random.RandomState(seed)
   num_samples = max(1, int(round(duration_sec * sample_rate)))
-  direct_idx = min(
-      num_samples - 1, max(0, int(round(direct_delay_ms * sample_rate / 1000))))
+  speed_of_sound = 343.0
+
+  if randomize_room:
+    room = np.array([
+        rng.uniform(3.0, 7.0),
+        rng.uniform(3.0, 7.0),
+        rng.uniform(2.4, 3.6),
+    ])
+    eff_rt60 = float(rng.uniform(0.15, 0.50)) if rt60 > 0 else 0.0
+    mic = np.array([
+        rng.uniform(0.5, room[0] - 0.5),
+        rng.uniform(0.5, room[1] - 0.5),
+        rng.uniform(0.8, min(1.8, room[2] - 0.4)),
+    ])
+    d_sm = float(rng.uniform(0.20, 0.70))
+    direction = rng.normal(size=3)
+    direction /= max(1e-8, float(np.linalg.norm(direction)))
+    src = np.clip(mic + d_sm * direction, 0.2, room - 0.2)
+  else:
+    room = np.array([5.0, 4.0, 3.0])
+    eff_rt60 = float(rt60)
+    mic = np.array([2.5, 2.0, 1.2])
+    src = np.array([2.85, 2.0, 1.2])
 
   rir = np.zeros(num_samples, dtype=np.float64)
-  rir[direct_idx] = 1.0
+  direct_dist = max(0.05, float(np.linalg.norm(src - mic)))
+  if direct_delay_ms is not None:
+    direct_idx = min(
+        num_samples - 1,
+        max(0, int(round(direct_delay_ms * sample_rate / 1000.0))))
+  else:
+    direct_idx = min(
+        num_samples - 1,
+        max(0, int(round(direct_dist * sample_rate / speed_of_sound))))
+  direct_amp = 1.0 / (4.0 * np.pi * direct_dist)
 
-  if rt60 > 0 and direct_idx + 1 < num_samples:
-    t = np.arange(num_samples - direct_idx - 1, dtype=np.float64) / sample_rate
-    decay_rate = np.log(10.0) * 3.0 / rt60
-    envelope = np.exp(-decay_rate * t)
-    rir[direct_idx + 1:] = rng.normal(0.0, tail_scale, size=len(t)) * envelope
+  if eff_rt60 <= 0.0:
+    rir[direct_idx] = 1.0
+    return rir.astype(np.float32)
 
-  norm = np.linalg.norm(rir)
+  volume = float(np.prod(room))
+  surface = 2.0 * (
+      room[0] * room[1] + room[1] * room[2] + room[2] * room[0])
+  alpha_sabine = min(
+      0.95, max(0.05, 0.161 * volume / max(1e-6, surface * eff_rt60)))
+  beta = float(np.sqrt(max(0.05, 1.0 - alpha_sabine)))
+
+  order = 5
+  grid = np.arange(-order, order + 1)
+  mx, my, mz = np.meshgrid(grid, grid, grid, indexing='ij')
+  mx, my, mz = mx.ravel(), my.ravel(), mz.ravel()
+  sx, sy, sz = src
+  rx, ry, rz = mic
+  lx, ly, lz = room
+
+  refl_buf = np.zeros(num_samples, dtype=np.float64)
+  for px in (0, 1):
+    for py in (0, 1):
+      for pz in (0, 1):
+        ix = (1 - 2 * px) * sx + 2 * mx * lx - rx
+        iy = (1 - 2 * py) * sy + 2 * my * ly - ry
+        iz = (1 - 2 * pz) * sz + 2 * mz * lz - rz
+        dist = np.sqrt(ix * ix + iy * iy + iz * iz)
+        tot_refl = np.abs(2 * mx - px) + np.abs(2 * my - py) + np.abs(
+            2 * mz - pz)
+        valid = (tot_refl > 0) & (dist > direct_dist + 1e-4)
+        idx = np.round(
+            dist[valid] * sample_rate / speed_of_sound).astype(np.int64)
+        in_b = (idx > direct_idx) & (idx < num_samples)
+        idx = idx[in_b]
+        amp = (beta ** tot_refl[valid][in_b]) / (
+            4.0 * np.pi * dist[valid][in_b])
+        np.add.at(refl_buf, idx, amp)
+
+  # Low-pass absorption modeling air and wall damping on reflections only.
+  lp_a = float(rng.uniform(0.35, 0.65)) if randomize_room else 0.5
+  refl_buf = signal.lfilter([1.0 - lp_a], [1.0, -lp_a], refl_buf)
+
+  rir[direct_idx] = direct_amp
+  rir += refl_buf
+  norm = float(np.linalg.norm(rir))
   if norm > 0:
     rir /= norm
   return rir.astype(np.float32)
@@ -294,9 +399,9 @@ def prepare_tfrecord_dataset(
     output_tfrecord_path: str,
     snr_db: float = 0.0,
     reverb_rt60: float = 0.25,
-    reverb_tail_scale: float = 0.3,
+    reverb_tail_scale: float = 0.025,
     seed: int = 0,
-    require_longer_interfering: bool = True,
+    require_longer_interfering: bool = False,
 ) -> int:
   """Pairs, reverberates, mixes, and writes utterances to a TFRecord file."""
   pairs = pair_utterances(
@@ -407,30 +512,53 @@ def build_vctk_manifests(
     dev_csv_path: Optional[str] = None,
     dev_ratio: float = 0.05,
 ) -> Tuple[int, int]:
-  """Builds 90%/10% per-speaker train/test CSV manifests for VCTK."""
+  """Builds 90%/10% per-speaker train/test CSV manifests for VCTK.
+
+  Supports both flat `<vctk_root>/<spk>/*.wav` (with sibling `.txt` files) and
+  official VCTK v0.92 layout (`wav48_silence_trimmed/<spk>/*_mic1.flac` with
+  transcripts under `<vctk_root>/txt/<spk>/*.txt`).
+  """
   rng = np.random.RandomState(seed)
   train_rows = []
   test_rows = []
   dev_rows = []
 
+  audio_root = vctk_root
+  txt_root = None
+  if os.path.isdir(os.path.join(vctk_root, 'wav48_silence_trimmed')):
+    audio_root = os.path.join(vctk_root, 'wav48_silence_trimmed')
+    cand_txt = os.path.join(vctk_root, 'txt')
+    if os.path.isdir(cand_txt):
+      txt_root = cand_txt
+  elif os.path.basename(os.path.normpath(vctk_root)) == (
+      'wav48_silence_trimmed'):
+    cand_txt = os.path.join(os.path.dirname(os.path.normpath(vctk_root)), 'txt')
+    if os.path.isdir(cand_txt):
+      txt_root = cand_txt
+
   speaker_dirs = sorted(
-      d for d in os.listdir(vctk_root)
-      if os.path.isdir(os.path.join(vctk_root, d)))
+      d for d in os.listdir(audio_root)
+      if os.path.isdir(os.path.join(audio_root, d)))
   for spk in speaker_dirs:
-    spk_dir = os.path.join(vctk_root, spk)
+    spk_dir = os.path.join(audio_root, spk)
     spk_rows = []
     for fname in sorted(os.listdir(spk_dir)):
-      if not fname.endswith('.wav'):
+      is_wav = fname.endswith('.wav')
+      is_mic1_flac = fname.endswith('_mic1.flac')
+      if not (is_wav or is_mic1_flac):
         continue
       utt_id = os.path.splitext(fname)[0]
-      txt_path = os.path.join(spk_dir, f'{utt_id}.txt')
+      base_utt_id = utt_id[:-5] if is_mic1_flac else utt_id
       wav_path = os.path.join(spk_dir, fname)
+      txt_path = os.path.join(spk_dir, f'{base_utt_id}.txt')
+      if not os.path.isfile(txt_path) and txt_root is not None:
+        txt_path = os.path.join(txt_root, spk, f'{base_utt_id}.txt')
       if not os.path.isfile(txt_path):
         continue
       with open(txt_path, 'r', encoding='utf-8', errors='ignore') as tf_in:
         transcript = tf_in.read().strip()
       if transcript:
-        spk_rows.append((utt_id, wav_path, transcript))
+        spk_rows.append((base_utt_id, wav_path, transcript))
 
     if not spk_rows:
       continue

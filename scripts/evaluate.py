@@ -232,16 +232,13 @@ def evaluate_tfrecord_dataset(
               source_waveform_paddings=pad_1d,
               interfering_features=int_spec.spectrograms,
               interfering_feature_paddings=int_spec.paddings),
-          tgt=py_utils.NestedMap(
-              features=mixed_spec.spectrograms,
-              feature_paddings=mixed_spec.paddings))
-      preds = task.ComputePredictions(task.theta, inp_batch)
-      pred_wav_t = wp.SpectrogramsToWaveforms(
-          preds.feature_preds,
-          mixed_spec.paddings,
-          reference_waveforms=mixed_ph)[0][0]
+          tgt=py_utils.NestedMap())
+      decoded = task.Decode(inp_batch)
+      pred_wav_t = decoded.predicted_waveforms[0]
+      pred_len_t = decoded.predicted_waveform_lengths[0]
+      pred_wav_trimmed_t = pred_wav_t[:tf.maximum(1, pred_len_t)]
       pred_mel_t = wp.WaveformsToSpectrograms(
-          tf.expand_dims(pred_wav_t, axis=0)).spectrograms[0]
+          tf.expand_dims(pred_wav_trimmed_t, axis=0)).spectrograms[0]
       ref_mel_t = clean_spec.spectrograms[0]
       saver = tf.train.Saver()
 
@@ -273,7 +270,7 @@ def evaluate_tfrecord_dataset(
             txt_bytes = len(rec['int_txt'].encode('utf-8'))
 
           ref_mel, pred_mel, pred_wav = sess.run(
-              [ref_mel_t, pred_mel_t, pred_wav_t],
+              [ref_mel_t, pred_mel_t, pred_wav_trimmed_t],
               feed_dict={
                   clean_ph: rec['clean_wav'][None, :],
                   mixed_ph: rec['mixed_wav'][None, :],
@@ -467,6 +464,11 @@ def main():
       '--print_complexity',
       action='store_true',
       help='Print FLOPS and side-input bandwidth estimates.')
+  parser.add_argument(
+      '--output_json',
+      type=str,
+      default='',
+      help='Optional path to write the evaluation results JSON file.')
   args = parser.parse_args()
 
   results: Dict[str, Optional[object]] = {}
@@ -493,7 +495,13 @@ def main():
   if args.print_complexity:
     results['complexity'] = evaluation.estimate_flops_and_side_input()
 
-  print(json.dumps(results, indent=2))
+  formatted = json.dumps(results, indent=2)
+  if args.output_json:
+    os.makedirs(
+        os.path.dirname(os.path.abspath(args.output_json)), exist_ok=True)
+    with open(args.output_json, 'w', encoding='utf-8') as f:
+      f.write(formatted + '\n')
+  print(formatted)
 
 
 if __name__ == '__main__':

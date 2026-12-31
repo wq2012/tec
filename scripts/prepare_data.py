@@ -117,6 +117,17 @@ def main():
       default=0.25,
       help='Room impulse response T60 reverberation time in seconds.')
   parser.add_argument(
+      '--reverb_tail_scale',
+      type=float,
+      default=0.025,
+      help='Standard deviation scaling of the synthetic RIR reverberant tail.')
+  parser.add_argument(
+      '--require_longer_interfering',
+      action='store_true',
+      default=False,
+      help='If set, pair each clean utterance only with a strictly longer '
+      'interfering utterance.')
+  parser.add_argument(
       '--sample_rate',
       type=int,
       default=24000,
@@ -184,11 +195,14 @@ def main():
         min_duration_sec=args.min_duration_sec,
         max_duration_sec=args.max_duration_sec,
         seed=args.seed + 100)
-    if args.max_utterances > 0 and interfering_utts:
+    if (args.max_utterances > 0 and interfering_utts and
+        args.require_longer_interfering):
       max_int_len = max(len(u.waveform) for u in interfering_utts)
       clean_utts = [
           u for u in clean_utts if len(u.waveform) < max_int_len
       ][:args.max_utterances]
+    elif args.max_utterances > 0:
+      clean_utts = clean_utts[:args.max_utterances]
 
   num_written = data_prep.prepare_tfrecord_dataset(
       clean_utterances=clean_utts,
@@ -196,8 +210,9 @@ def main():
       output_tfrecord_path=args.output_tfrecord,
       snr_db=args.snr_db,
       reverb_rt60=args.reverb_rt60,
+      reverb_tail_scale=args.reverb_tail_scale,
       seed=args.seed,
-      require_longer_interfering=True)
+      require_longer_interfering=args.require_longer_interfering)
   print(f'Successfully wrote {num_written} examples to {args.output_tfrecord}')
 
 

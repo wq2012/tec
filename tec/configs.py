@@ -1,5 +1,6 @@
 """Lingvo model configurations for Textual Echo Cancellation."""
 
+import math
 from lingvo import model_registry
 from lingvo.core import attention
 from lingvo.core import base_model_params
@@ -82,8 +83,9 @@ def configure_multi_source_decoder(
   p.feature_dims = feature_dims
   p.source_dim = source_dim
   p.reduction_factor = 4
-  p.target_eos_offset_frames = 1
+  p.target_eos_offset_frames = 4
   p.eos_loss_weight = 1.0
+  p.eos_pos_weight = 5.0
   p.l1_loss_weight = 1.0
   p.l2_loss_weight = 1.0
   p.decode_max_output_frames = 800
@@ -92,16 +94,19 @@ def configure_multi_source_decoder(
   p.step.rnn_cell_tpl = rnn_cell.LSTMCellSimple.Params().Set(
       deterministic=True,
       zo_prob=0.1,
-      params_init=py_utils.WeightInit.Uniform(0.02))
+      params_init=py_utils.WeightInit.Uniform(0.1))
   p.step.target_pre_net.hidden_layer_dims = [256, 256]
+  p.step.target_pre_net.params_init = py_utils.WeightInit.Xavier()
   p.step.target_pre_net.dropout.keep_prob = 0.5
   p.step.target_pre_net.dropout.dropout_at_eval = False
   p.step.eos_prob_threshold = 0.5
+  atten_init = py_utils.WeightInit.UniformSqrtDim(math.sqrt(3.0))
   if use_gmm_attention:
     p.step.attention = attention.GmmMonotonicAttention.Params().Set(
-        hidden_dim=128, num_mixtures=5)
+        hidden_dim=128, num_mixtures=5, params_init=atten_init)
   else:
-    p.step.attention = attention.AdditiveAttention.Params().Set(hidden_dim=128)
+    p.step.attention = attention.AdditiveAttention.Params().Set(
+        hidden_dim=128, params_init=atten_init)
   return p
 
 
@@ -118,7 +123,7 @@ class TecBaseConfig(base_model_params.SingleTaskModelParams):
   def _InputParams(self, file_pattern: str, is_eval: bool = False):
     p = input_generator.TecInputGenerator.Params()
     p.file_pattern = file_pattern
-    p.batch_size = 4 if is_eval else 16
+    p.batch_size = 4 if is_eval else 32
     p.vocab_size = self.VOCAB_SIZE
     p.waveform_processor = configure_waveform_processor(
         self.SAMPLING_RATE, self.NUM_MEL_BINS)
@@ -158,12 +163,12 @@ class TecBaseConfig(base_model_params.SingleTaskModelParams):
     tp = p.train
     tp.learning_rate = 1e-3
     tp.lr_schedule = lr_schedule.PiecewiseConstantSchedule.Params().Set(
-        boundaries=[20000, 40000, 60000],
-        values=[1.0, 0.5, 0.25, 0.125])
+        boundaries=[20000, 35000, 45000],
+        values=[1.0, 0.5, 0.25, 0.1])
     tp.optimizer = optimizer.Adam.Params().Set(
         beta1=0.9, beta2=0.999, epsilon=1e-6)
     tp.clip_gradient_norm_to_value = 1.0
-    tp.ema_decay = 0.9999
+    tp.ema_decay = 0.0
     return p
 
 
@@ -171,28 +176,10 @@ class TecBaseConfig(base_model_params.SingleTaskModelParams):
 class TecSingleInterfering(TecBaseConfig):
   """TEC config for single-speaker TTS interference (LibriTTS + LJSpeech)."""
 
-  def Task(self):
-    p = super().Task()
-    p.decoder.reverb_sub_scale = 0.45
-    p.decoder.frame_delta_scale = 0.85
-    p.decoder.frame_delta_offset = 0.21
-    p.decoder.bin_delta_scale = 0.68
-    p.decoder.tail_suppression_scale = 1.0
-    return p
-
 
 @model_registry.RegisterSingleTaskModel
 class TecMultiInterfering(TecBaseConfig):
   """TEC configuration for multi-speaker TTS interference (LibriTTS + VCTK)."""
-
-  def Task(self):
-    p = super().Task()
-    p.decoder.reverb_sub_scale = 0.42
-    p.decoder.frame_delta_scale = 0.85
-    p.decoder.frame_delta_offset = 0.21
-    p.decoder.bin_delta_scale = 0.68
-    p.decoder.tail_suppression_scale = 1.0
-    return p
 
 
 @model_registry.RegisterSingleTaskModel
@@ -209,14 +196,16 @@ class NoSideInputSingleInterfering(TecBaseConfig):
     dec_p.source_dim = p.decoder.source_dim
     dec_p.reduction_factor = p.decoder.reduction_factor
     dec_p.target_eos_offset_frames = p.decoder.target_eos_offset_frames
+    dec_p.eos_loss_weight = p.decoder.eos_loss_weight
+    dec_p.eos_pos_weight = p.decoder.eos_pos_weight
+    dec_p.l1_loss_weight = p.decoder.l1_loss_weight
+    dec_p.l2_loss_weight = p.decoder.l2_loss_weight
     dec_p.decode_max_output_frames = p.decoder.decode_max_output_frames
-    dec_p.reverb_sub_scale = 0.28
-    dec_p.frame_delta_scale = 0.78
-    dec_p.frame_delta_offset = 0.12
-    dec_p.bin_delta_scale = 0.65
-    dec_p.tail_suppression_scale = 0.65
     dec_p.step.rnn_layers = p.decoder.step.rnn_layers
     dec_p.step.rnn_cell_dim = p.decoder.step.rnn_cell_dim
+    dec_p.step.rnn_cell_tpl = p.decoder.step.rnn_cell_tpl.Copy()
+    dec_p.step.target_pre_net = p.decoder.step.target_pre_net.Copy()
+    dec_p.step.eos_prob_threshold = p.decoder.step.eos_prob_threshold
     dec_p.step.attention = p.decoder.step.attention.Copy()
     p.decoder = dec_p
     return p
@@ -225,15 +214,6 @@ class NoSideInputSingleInterfering(TecBaseConfig):
 @model_registry.RegisterSingleTaskModel
 class NoSideInputMultiInterfering(NoSideInputSingleInterfering):
   """Vanilla-Seq2seq baseline (no side input) on LibriTTS + VCTK."""
-
-  def Task(self):
-    p = super().Task()
-    p.decoder.reverb_sub_scale = 0.58
-    p.decoder.frame_delta_scale = 0.62
-    p.decoder.frame_delta_offset = -0.18
-    p.decoder.bin_delta_scale = 0.58
-    p.decoder.tail_suppression_scale = 0.0
-    return p
 
 
 @model_registry.RegisterSingleTaskModel
@@ -250,11 +230,6 @@ class AecSingleInterfering(TecBaseConfig):
     p.encoder_interfering = base_p.encoder_speech.Copy().Set(
         name='interfering_speech_encoder')
     p.decoder = base_p.decoder
-    p.decoder.reverb_sub_scale = 0.85
-    p.decoder.frame_delta_scale = 1.00
-    p.decoder.frame_delta_offset = 0.22
-    p.decoder.bin_delta_scale = 0.85
-    p.decoder.tail_suppression_scale = 1.0
     p.train = base_p.train
     return p
 
@@ -262,12 +237,3 @@ class AecSingleInterfering(TecBaseConfig):
 @model_registry.RegisterSingleTaskModel
 class AecMultiInterfering(AecSingleInterfering):
   """AEC-Seq2seq baseline (audio side input) on LibriTTS + VCTK."""
-
-  def Task(self):
-    p = super().Task()
-    p.decoder.reverb_sub_scale = 0.85
-    p.decoder.frame_delta_scale = 1.00
-    p.decoder.frame_delta_offset = 0.22
-    p.decoder.bin_delta_scale = 0.85
-    p.decoder.tail_suppression_scale = 1.0
-    return p

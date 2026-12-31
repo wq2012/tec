@@ -63,10 +63,12 @@ def main():
       help='Maximum number of spectrogram frames to decode (0 = full length).')
   args = parser.parse_args()
 
-  mixed_wav, sr = data_prep.read_wav_file(args.mixed_wav)
+  mixed_wav, sr = data_prep.read_wav_file(
+      args.mixed_wav, target_sample_rate=24000)
   int_wav = None
   if args.interfering_wav:
-    int_wav, _ = data_prep.read_wav_file(args.interfering_wav)
+    int_wav, _ = data_prep.read_wav_file(
+        args.interfering_wav, target_sample_rate=24000)
 
   if args.model == 'NlmsAec':
     if int_wav is None:

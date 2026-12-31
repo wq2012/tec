@@ -21,7 +21,7 @@ def compute_mfcc_from_log_mel(
     log_mel_spectrogram: 2D array of shape `[frames, num_mel_bins]`.
     num_mfccs: Number of DCT coefficients to return (including the 0th energy
       coefficient `c_0`). Defaults to 14 so that slicing `[:, 1:14]` yields all
-      13 cepstral coefficients `d = 1..13` required by Equation 12 of the paper.
+      13 cepstral coefficients `d = 1..13` required by Equation 13 of the paper.
 
   Returns:
     2D float64 array of shape `[frames, num_mfccs]`.
@@ -88,7 +88,7 @@ def compute_mcd(
 ) -> float:
   """Computes Mel Cepstral Distortion (MCD) in dB between two spectrograms.
 
-  Implements Section 3.3.2 (Equation 12) of the paper:
+  Implements Section 3.3.2 (Equation 13) of the paper:
     MCD = (10 / ln 10) * (1 / T)
           * sum_t sqrt(2 * sum_{d=1}^{13} (z^_td - z_td)^2)
   excluding the 0th cepstral coefficient `c_0` and using `num_mfccs = 13`
@@ -296,7 +296,7 @@ def compute_analytical_model_params(
     atten_hidden_dim: int = 128,
     reduction_factor: int = 4,
 ) -> Dict[str, float]:
-  """Computes analytical parameter counts per module (Table 1 & Equation 13)."""
+  """Computes analytical parameter counts per module (Table 1 & Equation 14)."""
   # 1. Audio Encoder (SpeechEncoderV1): 2 strided 3x3 Conv2D
   # + 1 Bi-CLSTM (1x3 kernel, 256 units/dir) + 3 Bi-LSTM (256 units/dir).
   conv1_params = 3 * 3 * 1 * audio_conv_channels + 3 * audio_conv_channels
@@ -377,9 +377,9 @@ def estimate_flops_and_side_input(
     output_steps: Optional[float] = None,
     interfering_audio_frames: Optional[float] = None,
 ) -> Dict[str, Dict[str, float]]:
-  """Analytically computes FLOPS and side-input sizes via Equation 13 of paper.
+  """Analytically computes FLOPS and side-input sizes via Equation 14 of paper.
 
-  In Section 3.3.4 (Equation 13) and Table 3 of the paper:
+  In Section 3.3.4 (Equation 14) and Table 3 of the paper:
     FLOPS = M_audio * T_x + M_text * T_y + M_dec * T_z + FLOPS_atten
   where for each attention source, FLOPS_atten multiplies the attention source
   matrix size by T_x / T_y and the query matrix size by T_z.

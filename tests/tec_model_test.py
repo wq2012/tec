@@ -132,6 +132,16 @@ class TecAndAecModelTest(test_utils.TestCase):
     residual_mse = np.mean(np.square(error_sig[2000:] - clean[2000:]))
     self.assertLess(residual_mse, initial_mse * 0.1)
 
+    # Verify strict causality: changing future samples cannot affect past
+    # outputs.
+    mixed_mod = mixed.copy()
+    mixed_mod[2000:] += 0.5
+    err_a, _, _ = aec_model.NlmsAec(
+        filter_length=64, step_size=0.1).process(mixed, reference)
+    err_b, _, _ = aec_model.NlmsAec(
+        filter_length=64, step_size=0.1).process(mixed_mod, reference)
+    np.testing.assert_allclose(err_a[:2000], err_b[:2000], atol=0.0, rtol=0.0)
+
   def testBiClstmEnabledInAllConfigs(self):
     for cfg_cls in (
         configs.TecSingleInterfering,
@@ -148,6 +158,47 @@ class TecAndAecModelTest(test_utils.TestCase):
       enc = configs.TecSingleInterfering().Task().encoder_speech.Instantiate()
       self.assertEqual(1, len(enc.conv_lstm_rnn))
       self.assertEqual(1, len(enc.conv_lstm_cnn))
+
+  def testGradientStepUpdatesModelAndReducesLoss(self):
+    with self.session(graph=tf.Graph(), use_gpu=False) as sess:
+      cfg = configs.TecSingleInterfering()
+      task_p = _shrink_task_params(cfg.Task())
+      task_p.encoder.dropout_prob = 0.0
+      task_p.decoder.step.target_pre_net.dropout.keep_prob = 1.0
+      task = task_p.Instantiate()
+
+      rng = np.random.RandomState(7)
+      src_feat = tf.constant(
+          rng.normal(size=(2, 8, 128)).astype(np.float32))
+      tgt_feat = tf.constant(
+          rng.normal(size=(2, 8, 128)).astype(np.float32))
+      zeros_pad = tf.zeros([2, 8], dtype=tf.float32)
+      ids = tf.constant(
+          rng.randint(1, 30, size=(2, 6)).astype(np.int32))
+      id_pad = tf.zeros([2, 6], dtype=tf.float32)
+      from lingvo.core import py_utils  # pylint: disable=g-import-not-at-top
+      batch = py_utils.NestedMap(
+          src=py_utils.NestedMap(
+              ids=ids,
+              paddings=id_pad,
+              source_features=src_feat,
+              source_feature_paddings=zeros_pad),
+          tgt=py_utils.NestedMap(
+              features=tgt_feat,
+              feature_paddings=zeros_pad))
+
+      preds = task.ComputePredictions(task.theta, batch)
+      metrics, _ = task.ComputeLoss(task.theta, preds, batch)
+      loss = metrics['loss'][0]
+      opt = tf.train.AdamOptimizer(learning_rate=5e-3)
+      train_op = opt.minimize(loss)
+
+      sess.run(tf.global_variables_initializer())
+      loss_start = float(sess.run(loss))
+      for _ in range(10):
+        sess.run(train_op)
+      loss_end = float(sess.run(loss))
+      self.assertLess(loss_end, loss_start)
 
 
 if __name__ == '__main__':

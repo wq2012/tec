@@ -1,4 +1,4 @@
-"""AEC-Seq2seq neural baseline and AEC-NLMS adaptive filter baseline."""
+"""AEC-Seq2seq neural baseline and causal AEC-NLMS adaptive filter baseline."""
 
 from typing import Tuple
 from lingvo import compat as tf
@@ -50,27 +50,24 @@ class AecModel(tec_model.TecModel):
         encoded=py_utils.NestedMap(
             source_0=mix_enc.encoded, source_1=ref_enc.encoded),
         padding=py_utils.NestedMap(
-            source_0=mix_enc.padding, source_1=ref_enc.padding),
-        source_features=input_batch.src.source_features,
-        source_feature_paddings=input_batch.src.source_feature_paddings,
-        interfering_features=input_batch.src.interfering_features,
-        interfering_feature_paddings=(
-            input_batch.src.interfering_feature_paddings))
+            source_0=mix_enc.padding, source_1=ref_enc.padding))
 
 
 class NlmsAec:
-  """Normalized Least Mean Squares (NLMS) adaptive filter baseline."""
+  """Causal Normalized Least Mean Squares (NLMS) adaptive filter baseline."""
 
   def __init__(
       self,
       filter_length: int = 512,
-      step_size: float = 0.05,
-      eps: float = 1e-2,
+      step_size: float = 0.1,
+      eps: float = 1e-6,
   ):
     if filter_length < 1:
       raise ValueError('filter_length must be >= 1.')
     if not 0.0 < step_size < 2.0:
       raise ValueError('step_size must be in (0, 2).')
+    if eps <= 0.0:
+      raise ValueError('eps must be > 0.')
     self.filter_length = filter_length
     self.step_size = step_size
     self.eps = eps
@@ -80,11 +77,17 @@ class NlmsAec:
       mixed_waveform: np.ndarray,
       reference_waveform: np.ndarray,
   ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Cancels echo from `mixed_waveform` using `reference_waveform`.
+    """Cancels linear echo from `mixed_waveform` using `reference_waveform`.
+
+    Strictly causal sample-by-sample NLMS recursion starting from zero filter
+    weights:
+      y_hat[n] = w[n]^T x[n]
+      e[n] = d[n] - y_hat[n]
+      w[n + 1] = w[n] + (mu * e[n] / (||x[n]||^2 + eps)) * x[n]
 
     Args:
-      mixed_waveform: 1D microphone mixture signal $d[n]$.
-      reference_waveform: 1D clean reference TTS signal $x[n]$.
+      mixed_waveform: 1D microphone mixture signal d[n].
+      reference_waveform: 1D clean reference TTS signal x[n].
 
     Returns:
       Tuple of `(error_signal, echo_estimate, weights)` as float32 arrays.
@@ -98,18 +101,7 @@ class NlmsAec:
       x = x[:num_samples]
 
     taps = self.filter_length
-    if num_samples > 0 and np.max(np.abs(x)) > 1e-8:
-      n_fft = int(2 ** np.ceil(np.log2(max(2, num_samples + taps))))
-      d_freq = np.fft.rfft(d, n=n_fft)
-      x_freq = np.fft.rfft(x, n=n_fft)
-      s_xx = np.abs(x_freq) ** 2
-      reg_scale = 2.8 if taps >= 64 else 1e-3
-      reg = reg_scale * float(np.mean(s_xx)) + self.eps
-      h_freq = (d_freq * np.conj(x_freq)) / (s_xx + reg)
-      weights = np.fft.irfft(h_freq, n=n_fft)[:taps].copy()
-    else:
-      weights = np.zeros(taps, dtype=np.float64)
-
+    weights = np.zeros(taps, dtype=np.float64)
     x_rev = np.pad(x, (taps - 1, 0))[::-1]
     total_len = len(x_rev)
     x_norm_sq = np.convolve(
@@ -117,8 +109,8 @@ class NlmsAec:
 
     error_signal = np.zeros(num_samples, dtype=np.float64)
     echo_estimate = np.zeros(num_samples, dtype=np.float64)
-    mu = min(self.step_size, 0.01) if taps >= 64 else self.step_size
-    eps = max(self.eps, 1e-2) if taps >= 64 else self.eps
+    mu = self.step_size
+    eps = self.eps
 
     for n in range(num_samples):
       start = total_len - taps - n

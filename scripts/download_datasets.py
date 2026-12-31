@@ -83,7 +83,7 @@ def main():
     print('Downloading and extracting LJSpeech-1.1...')
     _download_and_extract_tar(LJSPEECH_URL, ljspeech_dir, is_bz2=True)
 
-    for split in ['test-clean', 'test-other'] + train_splits:
+    for split in ['dev-clean', 'test-clean', 'test-other'] + train_splits:
       url = f'{LIBRITTS_BASE_URL}/{split}.tar.gz'
       print(f'Downloading and extracting LibriTTS {split}...')
       _download_and_extract_tar(url, libritts_dir, is_bz2=False)
@@ -92,20 +92,36 @@ def main():
     _download_and_extract_zip(VCTK_URL, vctk_dir)
 
   lj_train_csv = os.path.join(manifest_dir, 'ljspeech_train.csv')
+  lj_dev_csv = os.path.join(manifest_dir, 'ljspeech_dev.csv')
   lj_test_csv = os.path.join(manifest_dir, 'ljspeech_test.csv')
   n_lj_tr, n_lj_te = data_prep.build_ljspeech_manifests(
-      ljspeech_dir, lj_train_csv, lj_test_csv, seed=args.seed)
+      ljspeech_dir,
+      lj_train_csv,
+      lj_test_csv,
+      seed=args.seed,
+      dev_csv_path=lj_dev_csv)
   print(f'LJSpeech manifests: train={n_lj_tr}, test={n_lj_te}')
 
   vctk_train_csv = os.path.join(manifest_dir, 'vctk_train.csv')
+  vctk_dev_csv = os.path.join(manifest_dir, 'vctk_dev.csv')
   vctk_test_csv = os.path.join(manifest_dir, 'vctk_test.csv')
   n_vc_tr, n_vc_te = data_prep.build_vctk_manifests(
-      vctk_dir, vctk_train_csv, vctk_test_csv, seed=args.seed)
+      vctk_dir,
+      vctk_train_csv,
+      vctk_test_csv,
+      seed=args.seed,
+      dev_csv_path=vctk_dev_csv)
   print(f'VCTK manifests: train={n_vc_tr}, test={n_vc_te}')
 
   libri_root = os.path.join(libritts_dir, 'LibriTTS')
   if not os.path.isdir(libri_root):
     libri_root = libritts_dir
+
+  dev_clean_dir = os.path.join(libri_root, 'dev-clean')
+  dev_clean_csv = os.path.join(manifest_dir, 'libritts_dev_clean.csv')
+  if os.path.isdir(dev_clean_dir):
+    n_dc = data_prep.build_libritts_manifest([dev_clean_dir], dev_clean_csv)
+    print(f'LibriTTS dev-clean manifest: {n_dc}')
 
   test_clean_csv = os.path.join(manifest_dir, 'libritts_test_clean.csv')
   n_tc = data_prep.build_libritts_manifest(

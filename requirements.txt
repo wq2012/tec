@@ -1,8 +1,14 @@
+array-record<=0.4.1
+dm-tree==0.1.8
 googleapis-common-protos==1.63.1
 lingvo==0.12.7
+matplotlib<3.9.0
 numpy>=1.19.5,<1.24.0
 protobuf>=3.19.6,<3.20.0
+scikit-learn<1.4.0
 scipy>=1.5.4,<1.11.0
 tensorflow==2.9.3
 tensorflow-datasets==4.9.0
+tensorflow-hub==0.15.0
 tensorflow-metadata==1.13.0
+wrapt>=1.11.0,<1.16.0

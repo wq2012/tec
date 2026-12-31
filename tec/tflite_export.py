@@ -14,12 +14,12 @@ def export_to_tflite(
     output_tflite_path: str,
     model_config_cls=configs.TecSingleInterfering,
     checkpoint_path: Optional[str] = None,
-    num_frames: int = 200,
-    text_length: int = 100,
-    decode_steps: int = 200,
+    num_frames: int = 400,
+    text_length: int = 128,
+    decode_steps: int = 400,
     quantize_dynamic_range: bool = True,
 ) -> bytes:
-  """Exports a TEC / AEC / Vanilla-Seq2seq model to a TFLite FlatBuffer."""
+  """Exports a TEC / AEC / Vanilla-Seq2seq autoregressive Decode graph."""
   graph = tf.Graph()
   with graph.as_default(), cluster_factory.SetEval(True):
     cfg = model_config_cls()
@@ -59,12 +59,9 @@ def export_to_tflite(
             source_feature_paddings=source_feature_paddings,
             interfering_features=interfering_features,
             interfering_feature_paddings=interfering_feature_paddings),
-        tgt=py_utils.NestedMap(
-            features=tf.zeros(
-                [1, decode_steps, num_mel_bins], dtype=tf.float32),
-            feature_paddings=tf.zeros([1, decode_steps], dtype=tf.float32)))
+        tgt=py_utils.NestedMap())
 
-    predictions = task.ComputePredictions(task.theta, input_batch)
+    predictions = task.Decode(input_batch)
     feature_preds = tf.identity(
         predictions.feature_preds, name='feature_preds')
     eos_probs = tf.identity(predictions.eos_probs, name='eos_probs')
