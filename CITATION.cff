@@ -1,0 +1,41 @@
+cff-version: 1.2.0
+message: If you use this Textual Echo Cancellation implementation or pretrained checkpoints in your research,
+  please cite the following paper.
+title: Textual Echo Cancellation (TEC)
+version: 0.2.3
+license: Apache-2.0
+repository-code: https://github.com/wq2012/tec
+url: https://arxiv.org/abs/2008.06006
+authors:
+- &id001
+  family-names: Wang
+  given-names: Quan
+  email: quanw@google.com
+  orcid: https://orcid.org/0000-0001-5483-0243
+keywords:
+- echo cancellation
+- speech enhancement
+- speech recognition
+- audio
+preferred-citation:
+  type: conference-paper
+  title: Textual Echo Cancellation
+  authors:
+  - family-names: Ding
+    given-names: Shaojin
+  - family-names: Jia
+    given-names: Ye
+  - family-names: Hu
+    given-names: Ke
+  - *id001
+  collection-title: 2021 IEEE Spoken Language Technology Workshop (SLT)
+  publisher:
+    name: IEEE
+  start: 653
+  end: 660
+  year: 2021
+  url: https://arxiv.org/abs/2008.06006
+  identifiers:
+  - type: other
+    value: arXiv:2008.06006
+    description: arXiv e-print
