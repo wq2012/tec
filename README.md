@@ -209,7 +209,7 @@ results using Google's internal speech infrastructure on 24 kHz LibriTTS mixed
 at 0 dB SNR with reverberant LJ Speech (single interfering voice) and VCTK
 (multiple interfering voices):
 
-| Condition | Method | WER (%) test-clean ↓ | WER (%) test-other ↓ | MCD (dB) test-clean ↓ | MCD (dB) test-other ↓ | MOS test-clean ↑ | MOS test-other ↑ | Side input (KB) ↓ | GFLOPS ↓ |
+| Condition | Method | WER (%) test-clean ⬇️ | WER (%) test-other ⬇️ | MCD (dB) test-clean ⬇️ | MCD (dB) test-other ⬇️ | MOS test-clean ⬆️ | MOS test-other ⬆️ | Side input (KB) ⬇️ | GFLOPS ⬇️ |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Ground-truth LibriTTS** | - | 2.30 | 4.50 | 0.00 | 0.00 | 4.43 ± 0.04 | 3.82 ± 0.06 | - | - |
 | **Single interfering voice** *(LibriTTS + LJ Speech)* | Microphone signal | 89.9 | 120.5 | 18.83 | 21.44 | - | - | - | - |
@@ -298,7 +298,7 @@ so the inference checkpoint is 100% unmodified `TecModel`). Evaluation uses loca
 held-out mixtures per split (`1,228` clean words / `1,201` other words) with
 10,000-resample bootstrap 95% confidence intervals:
 
-| Condition | Method | Hugging Face Model | WER (%) test-clean ↓ | WER (%) test-other ↓ | MCD (dB) test-clean ↓ | MCD (dB) test-other ↓ | Side Input test-clean (KB) ↓ | Avg Complexity (GFLOPS) ↓ |
+| Condition | Method | Hugging Face Model | WER (%) test-clean ⬇️ | WER (%) test-other ⬇️ | MCD (dB) test-clean ⬇️ | MCD (dB) test-other ⬇️ | Side Input test-clean (KB) ⬇️ | Avg Complexity (GFLOPS) ⬇️ |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Ground-truth LibriTTS (Single split)** | `GroundTruth` | — | 2.77 (34/1228) [1.81, 3.86] | 7.49 (90/1201) [5.65, 9.49] | 0.00 | 0.00 | 0.000 | 0.00 |
 | **Single interfering voice** *(LibriTTS + LJSpeech)* | `MicrophoneSignal` | — | 94.54 (1161/1228) [79.32, 111.49] | 109.83 (1319/1201) [96.08, 125.91] | 9.08 [8.41, 9.72] | 10.21 [9.61, 10.81] | 0.000 | 0.00 |
@@ -325,7 +325,7 @@ on `test-other`.
 
 #### Text-Content Sensitivity Ablation (N = 100 per split)
 
-| Split | Side-Input Condition | WER (%) [95% CI] ↓ | MCD (dB) [95% CI] ↓ | ΔWER vs. `matched` | Paired p-value (Bootstrap / Wilcoxon) |
+| Split | Side-Input Condition | WER (%) [95% CI] ⬇️ | MCD (dB) [95% CI] ⬇️ | ΔWER vs. `matched` ⬇️ | Paired p-value (Bootstrap / Wilcoxon) |
 | :--- | :--- | :---: | :---: | :---: | :---: |
 | `single_test_clean` (`TecSingleInterfering`) | **`matched` (true TTS transcript)** | **8.55 (105/1228) [6.47, 10.95]** | **2.16 [1.98, 2.34]** | — | — |
 | | `shuffled` (mismatched transcript) | 8.71 (107/1228) [6.52, 11.20] | 2.17 [1.99, 2.36] | +0.16% | p = 0.7330 / p = 0.5002 |
@@ -351,7 +351,7 @@ on `test-other`.
 
 #### Input SNR Ablation on `single_test_clean` (N = 100 mixtures, 1,228 words per SNR)
 
-| Input SNR | `MicrophoneSignal` WER / MCD | `NlmsAec` WER / MCD | `Vanilla-Seq2seq` WER / MCD | **`TecSingleInterfering` WER / MCD** | `AecSingleInterfering` WER / MCD |
+| Input SNR | `MicrophoneSignal` WER / MCD ⬇️ | `NlmsAec` WER / MCD ⬇️ | `Vanilla-Seq2seq` WER / MCD ⬇️ | **`TecSingleInterfering` WER / MCD ⬇️** | `AecSingleInterfering` WER / MCD ⬇️ |
 | :---: | :---: | :---: | :---: | :---: | :---: |
 | **+5 dB** | 61.40% / 8.28 dB | 48.62% / 8.16 dB | 6.27% / 2.04 dB | **6.43% / 1.95 dB** | 5.46% / 1.97 dB |
 | **0 dB** | 94.54% / 9.08 dB | 53.01% / 8.46 dB | 8.88% / 2.26 dB | **8.55% / 2.16 dB** | 8.31% / 2.17 dB |
