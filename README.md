@@ -203,6 +203,13 @@ python3 scripts/export_tflite.py \
 
 ## Published Paper Reference Results
 
+**Metrics Guide** (`⬆️` higher is better, `⬇️` lower is better):
+- **`WER (%) test-clean / test-other ⬇️`**: Downstream ASR **Word Error Rate** on LibriTTS `test-clean` (clean speech) and `test-other` (harder/noisier speech). Values in `(errors/words) [low, high]` show exact word-error counts and 95% bootstrap confidence intervals; values can exceed `100%` when ASR transcribes interfering echo words as insertions.
+- **`MCD (dB) ⬇️`**: **Mel Cepstral Distortion** (in decibels) between enhanced speech and ground-truth clean target speech (`0.00 dB` = exact spectral match).
+- **`MOS ⬆️`**: Human listening **Mean Opinion Score** (`1–5` scale, reported in the original paper's Table 3).
+- **`Side input (KB) ⬇️` & `GFLOPS ⬇️`**: Average side-information payload required per utterance (hundreds of KB of reference audio for `AEC-*` vs. `< 0.1 KB` of UTF-8 TTS text for `TEC`) and average model compute complexity (billions of floating-point ops per utterance).
+- **`ΔWER vs. matched ⬇️`** *(ablation table)*: WER increase when replacing the true interfering TTS text (`matched`) with a mismatched transcript (`shuffled`) or empty string (`empty`), alongside paired bootstrap / Wilcoxon `p`-values.
+
 For reference, **Table 3** of the original paper
 ([arXiv:2008.06006v4](https://arxiv.org/pdf/2008.06006)) reported the following
 results using Google's internal speech infrastructure on 24 kHz LibriTTS mixed
